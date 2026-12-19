@@ -633,7 +633,7 @@ async function doSync(){
   // Also include any position tracker tickers
   const posTickers=positions.map(p=>p.ticker).filter(Boolean);
   // Always include major benchmark ETFs for correlation lookups
-  const benchmarks=['SPY','QQQ','IWM','DIA','GLD','SLV','TLT','HYG','XLK','XLF','XLV','XLE','XLI','XLB','XLP','XLY','XLRE','XLU','XLC','IGV','RSP','UUP','USO'];
+  const benchmarks=['SPY','QQQ','IWM','DIA','GLD','SLV','TLT','HYG','XLK','XLF','XLV','XLE','XLI','XLB','XLP','XLY','XLRE','XLU','XLC','IGV','RSP','UUP','USO','FXY','EEM'];
   // Include watchlist tickers from Supabase
   const all=[...new Set([...etfs,...allTickers,...posTickers,...benchmarks,...watchlistTickers])].filter(t=>typeof t==='string'&&/^[A-Za-z0-9.\-]+$/.test(t));
   const fromDate=new Date(now);fromDate.setDate(fromDate.getDate()-450);
@@ -1251,17 +1251,20 @@ function pillarScores(off){
      if(t&&h){const a=t[t.length-1]>_ema(t,50),b=_ret(t,60)>0,c=h[h.length-1]>_ema(h,50);const pts=(a?1:-1)+(b?1:-1)+(c?1:-1);
        out.push({v:pts>=2?1:pts<=-2?-1:0,d:'TLT '+_arrow(a)+'50EMA · TLT 3M '+_arrow(b)+' · HYG '+_arrow(c)+'50EMA (proxy)'});}
      else out.push(null);}}
-  // 4) Global Liquidity — Fed net liquidity (13w change weighted double), else US dollar proxy
+  // 4) Global Liquidity — Fed net liquidity core (-3..+3) plus global cross-checks: dollar, yen carry, EM appetite (-1..+1 each). Needs +/-3 to flip.
   {const L=window._liq&&window._liq.series;const u=_cl('UUP',off);
+   const usd=()=>{if(!u)return null;const a=u[u.length-1]<_ema(u,50),r=_ret(u,60);const p=(a&&r<0)?1:(!a&&r>0)?-1:0;return {p,t:'USD (UUP) '+(a?'below':'above')+' 50EMA, 3M '+sgn(r)+'%'};};
+   const g=[];const du=usd();if(du)g.push(du);
+   const fx=_cl('FXY',off);if(fx){const r=_ret(fx,20);g.push({p:r>2?-1:r<-2?1:0,t:'Yen (FXY) 4w '+sgn(r)+'%'+(r>2?' (carry unwind risk)':'')});}
+   const em=_cl('EEM',off),sp=_cl('SPY',off);if(em&&sp){const d=_ret(em,20)-_ret(sp,20);g.push({p:d>1?1:d<-1?-1:0,t:'EM vs SPY 4w '+sgn(d)+'pp'});}
+   const gp=g.reduce((s,x)=>s+x.p,0),gd=g.map(x=>x.t).join(' · ');
    if(L&&L.length>=75){const e=L.length-1-off;
      const cur=L[e].net,c4=(cur/L[e-20].net-1)*100,c13=(cur/L[e-65].net-1)*100;
-     let pts=(c4>0.3?1:c4<-0.3?-1:0)+(c13>0.5?2:c13<-0.5?-2:0);
+     const pts=(c4>0.3?1:c4<-0.3?-1:0)+(c13>0.5?2:c13<-0.5?-2:0)+gp;
      let det='Fed net liquidity $'+(cur/1000).toFixed(2)+'T · 4w '+sgn(c4)+'% · 13w '+sgn(c13)+'%';
-     const hy=_x('hy',off);
-     if(hy){const c=_d(hy,20);pts+=c>0.25?-1:c<-0.25?1:0;det+=' · HY spread '+(c>=0?'▲':'▼')+Math.abs(c).toFixed(2)+' 4w';}
-     out.push({v:pts>=2?1:pts<=-2?-1:0,d:det});}
-   else if(u){const weakA=u[u.length-1]<_ema(u,50),weakB=_ret(u,60)<0;const pts=(weakA?1:-1)+(weakB?1:-1);
-     out.push({v:pts>=2?1:pts<=-2?-1:0,d:'USD (UUP) '+(weakA?'below':'above')+' 50EMA · 3M '+(weakB?'down':'up')+' (proxy)'});}
+     if(gd)det+=' · '+gd;
+     out.push({v:pts>=3?1:pts<=-3?-1:0,d:det});}
+   else if(g.length){out.push({v:gp>=2?1:gp<=-2?-1:0,d:gd+' (proxy: Fed feed unavailable)'});}
    else out.push(null);}
   // 5) Gov't & Geopolitics — gold vs SPY, oil spike, SPY drawdown; manual override applies to today's read
   {const g=_cl('GLD',off),sp=_cl('SPY',off),o=_cl('USO',off);let auto=null;
@@ -1280,7 +1283,7 @@ const MACRO_PILLARS=[
   ['Technical Analysis','SPY & QQQ vs 50 EMA and 200 SMA (3-4 of 4 above = On, 2 = Neutral, 0-1 = Off). A QQQ drawdown of 7%+ from its 60-day high subtracts a point.'],
   ['Market Structure','Points from: % of your tickers above 50 EMA (60%+ On, under 40% Off); high-yield credit spread over 4 weeks (widening 0.15pp = -1, widening 0.40pp+ = -2 since credit stress is the stronger signal; tightening 0.15pp+ = +1); VIX above 25 or jumping 25%+ (Off) vs under 16 (On); bond-market volatility (TLT realized vol, a stand-in for the MOVE index) in its top quarter of the past year (Off) or bottom quarter (On); equal-weight vs cap-weight only counts while SPY is rising. Two net points flips the score.'],
   ['Monetary & Fiscal Policy','FRED data: 10Y yield change over 3 months (rising = tighter), 2s10s curve over 4 weeks (flattening = tighter), a point off for an oil spike of 8%+ (inflation pressure), and a point off when yields have fallen 0.15pp+ over the last 4 weeks while bond volatility is in its top quarter (a scared bond rally, not an easing one). Falls back to a TLT/HYG read if FRED data is unavailable.'],
-  ['Global Liquidity','Fed net liquidity (balance sheet minus TGA minus reverse repo) from FRED. The 13-week change counts double and the 4-week change counts once, and high-yield spreads widening (or tightening) by 0.25pp+ over 4 weeks adds or removes a point, since credit conditions are part of liquidity; two net points flips the score. Falls back to the US dollar trend if the feed is down.'],
+  ['Global Liquidity','Fed net liquidity (balance sheet minus TGA minus reverse repo) from FRED is the core: 13-week change counts double, 4-week change counts once. Global cross-checks add or remove a point each: the US dollar (UUP below its 50EMA and falling over 3M = easing for foreign buyers of US assets), the yen (FXY rising 2%+ in 4 weeks = carry-trade unwind risk), and emerging-market appetite (EEM beating SPY by 1pp+ over 4 weeks). It takes three net points to flip the score, so the Fed number alone needs both windows to agree. Credit spreads are scored in Market Structure, not here. Falls back to the global cross-checks alone if the Fed feed is down.'],
   ['Gov\u2019t & Geopolitics','Automatic proxy: gold outperforming SPY, oil spikes of 8%+ and SPY drawdown. You can override it with the dropdown (saved in this browser) for things the data cannot see, such as elections.']
 ];
 const LIQUIDITY_URL='https://pulse-export.vercel.app/api/liquidity';
